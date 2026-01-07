@@ -12,57 +12,115 @@ import {
 } from "firebase/auth";
 import { auth } from "../config/firebase";
 import { showNotification } from "@mantine/notifications";
-import { databaseService } from "../services/databaseService";
 
+// Backend URL
+const BACKEND_URL = import.meta.env.VITE_BACKEND_URL || "http://localhost:3001";
 const AuthContext = createContext();
 
+// 🔹 Hook
 export const useAuth = () => {
   const context = useContext(AuthContext);
-  if (!context) {
-    throw new Error("useAuth must be used within an AuthProvider");
-  }
+  if (!context) throw new Error("useAuth must be used within AuthProvider");
   return context;
 };
 
+// 🔹 AuthProvider
 export const AuthProvider = ({ children }) => {
   const [user, setUser] = useState(null);
   const [loading, setLoading] = useState(true);
 
-  // Create user document in Firestore
-  const createUserDocument = async (firebaseUser, additionalData = {}) => {
-    if (!firebaseUser) return;
-
+  // ---------------------------------------------------
+  // 🧩 Get Firebase ID Token (used by frontend/backend calls)
+  // ---------------------------------------------------
+  const getCurrentUserToken = async () => {
+    const currentUser = auth.currentUser;
+    if (!currentUser) return null;
     try {
-      const existingUser = await databaseService.getUserProfile(
-        firebaseUser.uid
-      );
-
-      if (!existingUser) {
-        await databaseService.createUserProfile(firebaseUser.uid, {
-          email: firebaseUser.email,
-          displayName:
-            firebaseUser.displayName ||
-            additionalData.name ||
-            firebaseUser.email.split("@")[0],
-          photoURL: firebaseUser.photoURL || null,
-          ...additionalData,
-        });
-      } else {
-        await databaseService.updateLastLogin(firebaseUser.uid);
-      }
+      const token = await currentUser.getIdToken(true); // force refresh
+      return token;
     } catch (error) {
-      console.error("Error creating user document:", error);
-      showNotification({
-        title: "Error",
-        message: "Failed to create user profile",
-        color: "red",
-      });
+      console.error("Error fetching Firebase ID token:", error);
+      return null;
     }
-
-    return firebaseUser;
   };
 
-  // Sign up
+  // ---------------------------------------------------
+  // 🔐 Helper: Fetch with Firebase ID Token
+  // ---------------------------------------------------
+  const fetchWithAuth = async (url, options = {}) => {
+    const token = await getCurrentUserToken();
+    if (!token) throw new Error("User not authenticated");
+
+    const res = await fetch(`${BACKEND_URL}${url}`, {
+      ...options,
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${token}`,
+        ...(options.headers || {}),
+      },
+    });
+
+    if (!res.ok) {
+      const text = await res.text();
+      console.error(`❌ Backend request failed (${res.status}):`, text);
+      throw new Error(`Backend responded with ${res.status}`);
+    }
+
+    return await res.json();
+  };
+
+  // ---------------------------------------------------
+  // 👤 Create or Update Backend User in PostgreSQL
+  // ---------------------------------------------------
+  const createOrUpdateBackendUser = async (firebaseUser) => {
+    try {
+      const payload = {
+        firebaseUid: firebaseUser.uid,
+        email: firebaseUser.email,
+        displayName:
+          firebaseUser.displayName || firebaseUser.email.split("@")[0],
+        photoURL: firebaseUser.photoURL || null,
+        preferences: {
+          currency: "USD",
+          language: "en",
+          notifications: { email: true, push: true, marketing: false },
+        },
+        travelProfile: {
+          favoriteDestinations: [],
+          travelStyle: "balanced",
+          interests: [],
+          frequentFlyerPrograms: [],
+        },
+      };
+
+      const data = await fetchWithAuth("/api/users/profile", {
+        method: "POST",
+        body: JSON.stringify(payload),
+      });
+
+      return data?.user || null;
+    } catch (err) {
+      console.error("Error creating/updating backend user:", err);
+      return null;
+    }
+  };
+
+  // ---------------------------------------------------
+  // 🧭 Fetch User Profile (GET)
+  // ---------------------------------------------------
+  const fetchUserProfile = async () => {
+    try {
+      const data = await fetchWithAuth("/api/users/profile", { method: "GET" });
+      return data?.user || null;
+    } catch (err) {
+      console.warn("⚠️ Profile fetch failed, user may be new:", err.message);
+      return null;
+    }
+  };
+
+  // ---------------------------------------------------
+  // ✨ Signup
+  // ---------------------------------------------------
   const signup = async (email, password, name) => {
     try {
       const { user: firebaseUser } = await createUserWithEmailAndPassword(
@@ -72,18 +130,20 @@ export const AuthProvider = ({ children }) => {
       );
 
       await updateProfile(firebaseUser, { displayName: name });
+      await new Promise((resolve) => setTimeout(resolve, 800)); // Ensure token sync
 
-      await createUserDocument(firebaseUser, { name });
+      const backendUser = await createOrUpdateBackendUser(firebaseUser);
 
       setUser({
         id: firebaseUser.uid,
         email: firebaseUser.email,
-        name: name,
+        name,
         avatar: firebaseUser.photoURL || null,
+        ...backendUser,
       });
 
       showNotification({
-        title: "Success!",
+        title: "✅ Success!",
         message: "Account created successfully",
         color: "green",
       });
@@ -91,26 +151,18 @@ export const AuthProvider = ({ children }) => {
       return firebaseUser;
     } catch (error) {
       console.error("Signup error:", error);
-      let message = "Failed to create account";
-      switch (error.code) {
-        case "auth/email-already-in-use":
-          message = "Email is already registered";
-          break;
-        case "auth/weak-password":
-          message = "Password should be at least 6 characters";
-          break;
-        case "auth/invalid-email":
-          message = "Invalid email address";
-          break;
-        default:
-          message = error.message;
-      }
-      showNotification({ title: "Signup Failed", message, color: "red" });
+      showNotification({
+        title: "Signup Failed",
+        message: error.message || "Failed to create account",
+        color: "red",
+      });
       throw error;
     }
   };
 
-  // Login
+  // ---------------------------------------------------
+  // 🔑 Login
+  // ---------------------------------------------------
   const login = async (email, password) => {
     try {
       const { user: firebaseUser } = await signInWithEmailAndPassword(
@@ -119,9 +171,8 @@ export const AuthProvider = ({ children }) => {
         password
       );
 
-      const userProfile = await databaseService.getUserProfile(
-        firebaseUser.uid
-      );
+      await new Promise((resolve) => setTimeout(resolve, 500)); // wait for Firebase token
+      const backendUser = await fetchUserProfile();
 
       setUser({
         id: firebaseUser.uid,
@@ -129,47 +180,37 @@ export const AuthProvider = ({ children }) => {
         name:
           firebaseUser.displayName || firebaseUser.email.split("@")[0],
         avatar: firebaseUser.photoURL || null,
-        ...userProfile,
+        ...backendUser,
       });
 
       showNotification({
-        title: "Welcome back!",
-        message: "Successfully signed in",
+        title: "🎉 Welcome back!",
+        message: "Signed in successfully",
         color: "green",
       });
 
       return firebaseUser;
     } catch (error) {
       console.error("Login error:", error);
-      let message = "Failed to sign in";
-      switch (error.code) {
-        case "auth/user-not-found":
-          message = "No account found with this email";
-          break;
-        case "auth/wrong-password":
-          message = "Incorrect password";
-          break;
-        case "auth/invalid-email":
-          message = "Invalid email address";
-          break;
-        case "auth/too-many-requests":
-          message = "Too many failed attempts. Try again later";
-          break;
-        default:
-          message = error.message;
-      }
-      showNotification({ title: "Login Failed", message, color: "red" });
+      showNotification({
+        title: "Login Failed",
+        message: error.message || "Unable to sign in",
+        color: "red",
+      });
       throw error;
     }
   };
 
-  // Google sign in
+  // ---------------------------------------------------
+  // 🌍 Google Sign-In
+  // ---------------------------------------------------
   const signInWithGoogle = async () => {
     try {
       const provider = new GoogleAuthProvider();
       const { user: firebaseUser } = await signInWithPopup(auth, provider);
 
-      await createUserDocument(firebaseUser);
+      await new Promise((resolve) => setTimeout(resolve, 800));
+      const backendUser = await createOrUpdateBackendUser(firebaseUser);
 
       setUser({
         id: firebaseUser.uid,
@@ -177,19 +218,20 @@ export const AuthProvider = ({ children }) => {
         name:
           firebaseUser.displayName || firebaseUser.email.split("@")[0],
         avatar: firebaseUser.photoURL || null,
+        ...backendUser,
       });
 
       showNotification({
-        title: "Welcome!",
-        message: "Successfully signed in with Google",
+        title: "✨ Signed in with Google",
+        message: "Welcome to TravelAI!",
         color: "green",
       });
 
       return firebaseUser;
     } catch (error) {
-      console.error("Google sign in error:", error);
+      console.error("Google sign-in error:", error);
       showNotification({
-        title: "Google Sign In Failed",
+        title: "Google Sign-In Failed",
         message: error.message,
         color: "red",
       });
@@ -197,14 +239,16 @@ export const AuthProvider = ({ children }) => {
     }
   };
 
-  // Logout
+  // ---------------------------------------------------
+  // 🚪 Logout
+  // ---------------------------------------------------
   const logout = async () => {
     try {
       await signOut(auth);
       setUser(null);
       showNotification({
-        title: "Goodbye!",
-        message: "Successfully signed out",
+        title: "👋 Goodbye!",
+        message: "Signed out successfully",
         color: "blue",
       });
     } catch (error) {
@@ -217,12 +261,14 @@ export const AuthProvider = ({ children }) => {
     }
   };
 
-  // Reset password
+  // ---------------------------------------------------
+  // 🔁 Reset Password
+  // ---------------------------------------------------
   const resetPassword = async (email) => {
     try {
       await sendPasswordResetEmail(auth, email);
       showNotification({
-        title: "Password Reset",
+        title: "📧 Password Reset",
         message: "Check your email for reset instructions",
         color: "blue",
       });
@@ -237,39 +283,56 @@ export const AuthProvider = ({ children }) => {
     }
   };
 
-  // Auth state listener
+  // ---------------------------------------------------
+  // 🧠 Firebase Auth State Listener
+  // ---------------------------------------------------
   useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, async (firebaseUser) => {
-      if (firebaseUser) {
-        const userProfile = await databaseService.getUserProfile(
-          firebaseUser.uid
-        );
+      try {
+        if (firebaseUser) {
+          await new Promise((resolve) => setTimeout(resolve, 500));
+          let backendUser = null;
 
-        setUser({
-          id: firebaseUser.uid,
-          email: firebaseUser.email,
-          name:
-            firebaseUser.displayName || firebaseUser.email.split("@")[0],
-          avatar: firebaseUser.photoURL || null,
-          ...userProfile,
-        });
-      } else {
+          try {
+            backendUser = await fetchUserProfile();
+          } catch {
+            backendUser = await createOrUpdateBackendUser(firebaseUser);
+          }
+
+          setUser({
+            id: firebaseUser.uid,
+            email: firebaseUser.email,
+            name:
+              firebaseUser.displayName || firebaseUser.email.split("@")[0],
+            avatar: firebaseUser.photoURL || null,
+            ...backendUser,
+          });
+        } else {
+          setUser(null);
+        }
+      } catch (err) {
+        console.error("Auth listener error:", err);
         setUser(null);
+      } finally {
+        setLoading(false);
       }
-      setLoading(false);
     });
 
     return unsubscribe;
   }, []);
 
+  // ---------------------------------------------------
+  // 🌈 Context Value
+  // ---------------------------------------------------
   const value = {
     user,
-    setUser, // so Profile page can update immediately
+    setUser,
     login,
     signup,
     logout,
     signInWithGoogle,
     resetPassword,
+    getCurrentUserToken, // ✅ Added here
     loading,
   };
 

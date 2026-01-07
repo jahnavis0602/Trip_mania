@@ -1,91 +1,147 @@
-import React from 'react';
-import { Card, Image, Text, Badge, Group, Stack } from '@mantine/core';
-import { IconStar, IconMapPin, IconCalendar, IconCurrencyDollar } from '@tabler/icons-react';
+// src/components/DestinationCard.jsx
+import React, { useState } from "react";
+import {
+  Card,
+  Image,
+  Text,
+  Badge,
+  Group,
+  Stack,
+  Skeleton,
+} from "@mantine/core";
+import {
+  IconStar,
+  IconMapPin,
+  IconCalendar,
+  IconCurrencyDollar,
+} from "@tabler/icons-react";
 
 const DestinationCard = ({ destination, onClick }) => {
-  const imageSrc = destination.imageUrl || 'https://via.placeholder.com/400x200';
-  const rating = destination.rating ?? 4.0;
-  const country = destination.country || 'Unknown';
-  const description = destination.description || 'No description available.';
-  const priceRange = destination.averageCost ? `$${destination.averageCost}` : 'N/A';
-  const bestTime = destination.bestTimeToVisit?.join(', ') || 'Year-round';
-  const activities = destination.popular_activities || [];
+  const [imageLoaded, setImageLoaded] = useState(false);
+  const [imageError, setImageError] = useState(false);
+
+  // 🟢 Extract fields EXACTLY matching Destinations.jsx
+  const {
+    name,
+    imageUrl,
+    mapUrl,
+    country,
+    address,
+    costPerDay,
+    bestTime,
+    popularity,
+  } = destination;
+
+  // 🟢 Fallback price display
+  const priceDisplay =
+    costPerDay && !isNaN(costPerDay) ? `$${costPerDay}` : "N/A";
+
+  // 🟢 Fallback best time
+  const bestTimeDisplay = bestTime || "Anytime";
+
+  // 🟢 Fallback rating (popularity)
+  const ratingDisplay = popularity ? `${popularity}%` : "N/A";
+
+  // 🟢 Image fallback
+  const displayImage = !imageError && imageUrl ? imageUrl : mapUrl;
 
   return (
     <Card
-      shadow="lg"
+      shadow="md"
       radius="xl"
       withBorder
-      style={{ cursor: 'pointer', transition: 'transform 0.2s' }}
-      onClick={onClick}
-      onMouseEnter={(e) => { e.currentTarget.style.transform = 'translateY(-4px)'; }}
-      onMouseLeave={(e) => { e.currentTarget.style.transform = 'translateY(0)'; }}
+      p="md"
+      style={{
+        cursor: "pointer",
+        transition: "transform 0.25s ease, box-shadow 0.25s ease",
+      }}
+      onClick={() => onClick && onClick()}
+      onMouseEnter={(e) => {
+        e.currentTarget.style.transform = "translateY(-6px)";
+        e.currentTarget.style.boxShadow = "0 10px 20px rgba(0,0,0,0.15)";
+      }}
+      onMouseLeave={(e) => {
+        e.currentTarget.style.transform = "translateY(0)";
+        e.currentTarget.style.boxShadow = "0 4px 10px rgba(0,0,0,0.05)";
+      }}
     >
+      {/* Image with shimmer while loading */}
       <Card.Section>
+        {!imageLoaded && (
+          <Skeleton height={200} radius="xl" animate style={{ width: "100%" }} />
+        )}
+
         <Image
-          src={imageSrc}
+          src={displayImage}
           height={200}
-          alt={destination.name || 'Destination'}
+          alt={name}
+          radius="xl"
+          style={{
+            display: imageLoaded ? "block" : "none",
+            objectFit: "cover",
+            transition: "opacity 0.3s ease",
+          }}
+          onLoad={() => setImageLoaded(true)}
+          onError={() => setImageError(true)}
         />
       </Card.Section>
 
+      {/* Info Section */}
       <Stack gap="sm" mt="md">
+        {/* Title + Rating */}
         <Group justify="space-between">
-          <Text fw={600} size="lg">
-            {destination.name || 'Unknown Destination'}
+          <Text fw={600} size="lg" lineClamp={1}>
+            {name}
           </Text>
+
           <Badge
             leftSection={<IconStar size={12} />}
-            color="yellow"
+            color={ratingDisplay !== "N/A" ? "yellow" : "gray"}
             variant="light"
           >
-            {rating}
+            {ratingDisplay}
           </Badge>
         </Group>
 
-        <Group gap="xs">
-          <IconMapPin size={16} color="#868e96" />
-          <Text size="sm" c="dimmed">
-            {country}
-          </Text>
+        {/* Location */}
+        <Group gap="xs" align="start">
+          <IconMapPin size={16} color="#868e96" style={{ marginTop: 2 }} />
+          <Stack gap={2}>
+            <Text size="sm" c="dimmed" lineClamp={1}>
+              {address || "—"}
+            </Text>
+            <Text size="xs" c="dimmed" fw={500}>
+              {country || ""}
+            </Text>
+          </Stack>
         </Group>
 
-        <Text size="sm" c="dimmed" lineClamp={2}>
-          {description}
-        </Text>
-
-        <Stack gap="xs">
+        {/* Price & Best Time */}
+        <Stack gap="xs" mt="xs">
           <Group justify="space-between">
             <Group gap="xs">
               <IconCurrencyDollar size={16} color="#868e96" />
-              <Text size="sm" c="dimmed">Price Range</Text>
+              <Text size="sm" c="dimmed">
+                Cost / Day
+              </Text>
             </Group>
-            <Text size="sm" fw={500}>{priceRange}</Text>
+            <Text size="sm" fw={500}>
+              {priceDisplay}
+            </Text>
           </Group>
 
           <Group justify="space-between">
             <Group gap="xs">
               <IconCalendar size={16} color="#868e96" />
-              <Text size="sm" c="dimmed">Best Time</Text>
+              <Text size="sm" c="dimmed">
+                Best Time
+              </Text>
             </Group>
-            <Text size="sm" fw={500}>{bestTime}</Text>
+            <Text size="sm" fw={500}>
+              {bestTimeDisplay}
+            </Text>
           </Group>
         </Stack>
-
-        {activities.length > 0 && (
-          <Group gap="xs" mt="xs">
-            {activities.slice(0, 3).map((activity, idx) => (
-              <Badge key={idx} size="xs" variant="light">
-                {activity}
-              </Badge>
-            ))}
-            {activities.length > 3 && (
-              <Text size="xs" c="dimmed">
-                +{activities.length - 3} more
-              </Text>
-            )}
-          </Group>
-        )}
       </Stack>
     </Card>
   );

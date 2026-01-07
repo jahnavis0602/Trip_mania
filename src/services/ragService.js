@@ -1,88 +1,73 @@
-import { apiService } from './apiService';
+import  apiService  from "./apiService";
 
-class RAGService {
-  // Ingest travel content into vector database
-  async ingestTravelContent(documents) {
-    try {
-      const response = await apiService.ingestContent(documents);
-      console.log(response.message);
-    } catch (error) {
-      console.error('Error ingesting content:', error);
-      throw error;
-    }
-  }
-
-  // Retrieve relevant context for a query
+// ragService.js
+export const ragService = {
   async retrieveContext(query, filters = {}) {
     try {
-      const response = await apiService.retrieveContext(query, filters);
-      return response.context;
-    } catch (error) {
-      console.error('Error retrieving context:', error);
-      return this.getMockContext(query);
-    }
-  }
-
-  // Generate travel itinerary using RAG
-  async generateItinerary(destination, preferences, context = []) {
-    try {
-      const response = await apiService.generateItinerary({
-        destination,
-        days: preferences.days,
-        budget: preferences.budget,
-        preferences: preferences.preferences,
-        travelStyle: preferences.travelStyle,
-        groupSize: preferences.groupSize
+      const response = await apiService.post("/rag/context", {
+        query,
+        filters,
       });
-      
-      return response.itinerary;
-    } catch (error) {
-      console.error('Error generating itinerary:', error);
-      return this.generateFallbackItinerary(destination, preferences);
-    }
-  }
 
-  generateFallbackItinerary(destination, preferences) {
-    // Fallback itinerary when AI is not available
-    return {
-      destination,
-      days: Array.from({ length: preferences.days }, (_, i) => ({
-        day: i + 1,
-        activities: [
-          {
-            time: '09:00',
-            description: `Explore ${destination} highlights`,
-            type: 'sightseeing',
-            cost: 50
-          },
-          {
-            time: '12:00',
-            description: 'Local cuisine lunch',
-            type: 'dining',
-            cost: 25
-          },
-          {
-            time: '15:00',
-            description: 'Cultural activities',
-            type: 'culture',
-            cost: 30
-          }
-        ]
-      })),
-      sources: []
-    };
-  }
-
-  getMockContext(query) {
-    // Mock context for development/fallback
-    return [
-      {
-        content: `${query} is a popular destination known for its rich culture, beautiful landscapes, and friendly locals. Best visited during the dry season for optimal weather conditions.`,
-        metadata: { source: 'Travel Guide', title: 'Destination Overview' },
-        source: 'Mock Travel Database'
+      if (response?.success) {
+        return response.context; // proper RAG context array
       }
-    ];
-  }
-}
 
-export const ragService = new RAGService();
+      console.warn("⚠️ RAG failed, fallback.");
+      return [{ content: `General info about ${query}`, metadata: {} }];
+    } catch (err) {
+      console.warn("⚠️ RAG fallback:", err.message);
+      return [{ content: `General info about ${query}`, metadata: {} }];
+    }
+  },
+async generateItinerary(destination, formData, context) {
+  try {
+    const payload = {
+      destination,
+      context,
+      preferences: Array.isArray(formData.preferences)
+        ? formData.preferences
+        : [],
+      travelStyle: formData.travelStyle || "balanced",
+      days: Number(formData.days) || 3,
+      budget: Number(formData.budget) || 1000,
+      groupSize: Number(formData.groupSize) || 1,
+      startDate: formData.startDate,
+    };
+
+    const res = await fetch(
+      `${import.meta.env.VITE_API_BASE_URL}/ai/generate-itinerary`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      }
+    );
+
+    const json = await res.json();
+
+    // 🔥 CASE 1 — Backend LOW_BUDGET (still valid user error, do NOT console.error)
+    if (json?.errorType === "LOW_BUDGET") {
+      const err = new Error(json.message);
+      err.errorType = "LOW_BUDGET";
+      err.minimumRequired = json.minimumRequired;
+      throw err; // pass to EnhancedAIPlanner.jsx
+    }
+
+    // 🔥 CASE 2 — Backend failure
+    if (!res.ok || !json.success) {
+      const err = new Error(json?.message || "Itinerary generation failed");
+      err.responseData = json;
+      throw err;
+    }
+
+    return json.itinerary;
+  } catch (err) {
+    // ❌ REMOVE console.error — creates misleading red errors
+    // console.error("❌ Error generating itinerary:", err);
+
+    // 🔥 CLEAN: rethrow so UI handles it properly
+    throw err;
+  }
+},
+};

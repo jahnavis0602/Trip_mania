@@ -1,124 +1,123 @@
-import { apiService } from './apiService';
+// src/services/travelApiService.js
+import apiService from "./apiService";
+import { getIATACode } from "../utils/iataUtils";
+const API_BASE_URL = import.meta.env.VITE_API_BASE_URL;
 
-class TravelApiService {
-  // Flight Search
-  async searchFlights(searchParams) {
+export const travelApiService = {
+
+  searchFlights: async ({ from, to, departure, passengers }) => {
+    const payload = { from, to, departure, passengers };
+
+    console.log("🛫 Sending flight search payload:", payload);
+
+    const res = await fetch(`${API_BASE_URL}/travel/flights/search`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+
+    let data;
     try {
-      const response = await apiService.searchFlights({
-        origin: searchParams.origin,
-        destination: searchParams.destination,
-        departureDate: searchParams.departureDate,
-        returnDate: searchParams.returnDate,
-        adults: searchParams.adults || 1
-      });
-      
-      return response.flights;
-    } catch (error) {
-      console.error('Flight search error:', error);
-      return this.getMockFlights(searchParams);
+      data = await res.json();
+    } catch (e) {
+      console.error("❌ Flight API returned invalid JSON:", e);
+      return { flights: [] };
     }
-  }
 
-  // Hotel Search
-  async searchHotels(searchParams) {
-    try {
-      const response = await apiService.searchHotels({
-        cityCode: searchParams.cityCode,
-        checkIn: searchParams.checkIn,
-        checkOut: searchParams.checkOut,
-        adults: searchParams.adults || 1
-      });
-      
-      return response.hotels;
-    } catch (error) {
-      console.error('Hotel search error:', error);
-      return this.getMockHotels(searchParams);
-    }
-  }
+    console.log("🛬 Flight response:", data);
 
-  // Places Search using Google Places API
-  async searchPlaces(query, location) {
-    try {
-      const response = await apiService.searchPlaces(query, location);
-      return response.places;
-    } catch (error) {
-      console.error('Places search error:', error);
-      return this.getMockPlaces(query);
-    }
-  }
-
-  // Weather Information
-  async getWeatherForecast(location, days = 7) {
-    try {
-      const response = await apiService.getWeatherForecast(location, days);
-      return response.weather;
-    } catch (error) {
-      console.error('Weather forecast error:', error);
-      return this.getMockWeather(days);
-    }
-  }
-
-  // Mock data fallbacks
-  getMockFlights(searchParams) {
-    return [
-      {
-        id: 'mock-flight-1',
-        price: '899',
-        currency: 'USD',
-        departure: { airport: searchParams.origin, time: '2024-03-15T10:30:00' },
-        arrival: { airport: searchParams.destination, time: '2024-03-15T18:45:00' },
-        airline: 'Emirates',
-        duration: 'PT8H15M'
-      }
-    ];
-  }
-
-  getMockHotels(searchParams) {
-    return [
-      {
-        id: 'mock-hotel-1',
-        name: 'Grand Resort & Spa',
-        rating: 4.5,
-        price: '320',
-        currency: 'USD',
-        address: `${searchParams.cityCode} City Center`,
-        amenities: ['Pool', 'Spa', 'WiFi', 'Restaurant'],
-        photos: []
-      }
-    ];
-  }
-
-  getMockPlaces(query) {
-    return [
-      {
-        id: 'mock-place-1',
-        name: `Popular ${query} Attraction`,
-        rating: 4.3,
-        address: 'City Center',
-        types: ['tourist_attraction'],
-        photos: [],
-        priceLevel: 2
-      }
-    ];
-  }
-
-  getMockWeather(days) {
+    // 🔐 ALWAYS return a stable object with flights:[]
     return {
-      current: {
-        temperature: 25,
-        description: 'Partly cloudy',
-        humidity: 65,
-        windSpeed: 10
-      },
-      forecast: Array.from({ length: days }, (_, i) => ({
-        date: new Date(Date.now() + i * 24 * 60 * 60 * 1000).toISOString().split('T')[0],
-        temperature: { min: 20 + i, max: 28 + i },
-        description: 'Sunny',
-        humidity: 60,
-        precipitation: 10
-      }))
+      flights: Array.isArray(data?.flights)
+        ? data.flights
+        : Array.isArray(data?.data?.flightOffers)
+          ? data.data.flightOffers
+          : [],
     };
-  }
-}
+  },
 
-export const travelApiService = new TravelApiService();
+
+  // 🏨 Search Hotels
+  async searchHotels(params) {
+    try {
+      const response = await apiService.searchHotels(params);
+      return response;
+    } catch (error) {
+      console.error("❌ Hotel search error:", error);
+      throw new Error("Failed to fetch hotel data");
+    }
+  },
+
+  // ☁️ Get Weather Forecast
+  async getWeatherForecast({ location, days = 7 }) {
+    try {
+      if (!location || location.trim() === "") {
+        console.warn("⚠ Weather lookup skipped: No valid location.");
+        return {
+          location: null,
+          coordinates: null,
+          forecast: null,
+        };
+      }
+
+      const response = await apiService.post(
+        "/travel/weather/forecast",
+        { location, days }
+      );
+
+      if (response?.error) {
+        console.warn("⚠ Backend returned weather error:", response.error);
+        return {
+          location,
+          coordinates: null,
+          forecast: null,
+        };
+      }
+
+      return response;
+
+    } catch (error) {
+      console.error("❌ Weather forecast fetch error:", error);
+      return {
+        location,
+        coordinates: null,
+        forecast: null,
+      };
+    }
+  },
+
+  // 📅 Generate Smart Itinerary
+  async generateItinerary(params) {
+    try {
+      const response = await apiService.post("/travel/itinerary", params);
+      return response;
+    } catch (error) {
+      console.error("❌ Itinerary generation error:", error);
+      throw new Error("Failed to generate itinerary");
+    }
+  },
+
+  // 🌍 Search Destinations
+  async searchDestinations(query) {
+    try {
+      const response = await apiService.get(`/travel/destinations`, {
+        params: { query },
+      });
+      return response;
+    } catch (error) {
+      console.error("❌ Destination search error:", error);
+      throw new Error("Failed to fetch destination data");
+    }
+  },
+
+  // 🚗 Nearby attractions
+  async getNearbyAttractions(location) {
+    try {
+      const response = await apiService.post("/travel/nearby", { location });
+      return response;
+    } catch (error) {
+      console.error("❌ Nearby attractions fetch error:", error);
+      throw new Error("Failed to fetch nearby attractions");
+    }
+  },
+};

@@ -1,119 +1,113 @@
-import { doc, getDoc, setDoc, updateDoc, collection, query, where, getDocs } from 'firebase/firestore';
-import { db } from '../config/firebase';
+// frontend/services/userService.js
+import { apiService } from './apiService';
+import { getAuth } from 'firebase/auth';
 
 class UserService {
-  // Get user profile
-  async getUserProfile(userId) {
-    try {
-      const userRef = doc(db, 'users', userId);
-      const userSnap = await getDoc(userRef);
-      
-      if (userSnap.exists()) {
-        return { id: userSnap.id, ...userSnap.data() };
-      } else {
-        throw new Error('User not found');
-      }
-    } catch (error) {
-      console.error('Error getting user profile:', error);
-      throw error;
-    }
+  /* -------------------------------------------------------------------------- */
+  /* 🧩 Helper: Get fresh Firebase ID token safely                               */
+  /* -------------------------------------------------------------------------- */
+  async getIdToken() {
+    const auth = getAuth();
+    const currentUser = auth.currentUser;
+
+    if (!currentUser) throw new Error('User not logged in');
+
+    // Always get a fresh ID token
+    return await currentUser.getIdToken(/* forceRefresh = */ true);
   }
 
-  // Update user profile
-  async updateUserProfile(userId, profileData) {
+  /* -------------------------------------------------------------------------- */
+  /* 📤 Create or Update User Profile                                            */
+  /* -------------------------------------------------------------------------- */
+  async createOrUpdateProfile(userData) {
     try {
-      const userRef = doc(db, 'users', userId);
-      await updateDoc(userRef, {
-        ...profileData,
-        updatedAt: new Date()
+      const idToken = await this.getIdToken();
+      const response = await apiService.post('/users/profile', userData, {
+        headers: { Authorization: `Bearer ${idToken}` },
       });
-      return true;
+      return response.data?.user || {};
     } catch (error) {
-      console.error('Error updating user profile:', error);
+      console.error('❌ Error creating/updating profile:', error);
       throw error;
     }
   }
 
-  // Save user trip
-  async saveTrip(userId, tripData) {
+  /* -------------------------------------------------------------------------- */
+  /* 📥 Get User Profile                                                         */
+  /* -------------------------------------------------------------------------- */
+  async getUserProfile() {
     try {
-      const tripRef = doc(collection(db, 'trips'));
-      await setDoc(tripRef, {
-        userId,
-        ...tripData,
-        createdAt: new Date(),
-        updatedAt: new Date()
+      const idToken = await this.getIdToken();
+      const response = await apiService.get('/users/profile', {
+        headers: { Authorization: `Bearer ${idToken}` },
       });
-      return tripRef.id;
+      return response.data?.user || {};
     } catch (error) {
-      console.error('Error saving trip:', error);
+      console.error('❌ Error getting user profile:', error);
       throw error;
     }
   }
 
-  // Get user trips
-  async getUserTrips(userId) {
+  /* -------------------------------------------------------------------------- */
+  /* ⚙️ Update Preferences (optional route if implemented)                       */
+  /* -------------------------------------------------------------------------- */
+  async updatePreferences(preferences) {
     try {
-      const tripsRef = collection(db, 'trips');
-      const q = query(tripsRef, where('userId', '==', userId));
-      const querySnapshot = await getDocs(q);
-      
-      const trips = [];
-      querySnapshot.forEach((doc) => {
-        trips.push({ id: doc.id, ...doc.data() });
+      const idToken = await this.getIdToken();
+      const response = await apiService.put('/users/preferences', preferences, {
+        headers: { Authorization: `Bearer ${idToken}` },
       });
-      
-      return trips;
+      return response.data?.user || {};
     } catch (error) {
-      console.error('Error getting user trips:', error);
+      console.error('❌ Error updating preferences:', error);
       throw error;
     }
   }
 
-  // Save favorite destination
-  async saveFavoriteDestination(userId, destinationId) {
+  /* -------------------------------------------------------------------------- */
+  /* 🌍 Save Trip                                                                */
+  /* -------------------------------------------------------------------------- */
+  async saveTrip(tripData) {
     try {
-      const userRef = doc(db, 'users', userId);
-      const userSnap = await getDoc(userRef);
-      
-      if (userSnap.exists()) {
-        const userData = userSnap.data();
-        const favorites = userData.favoriteDestinations || [];
-        
-        if (!favorites.includes(destinationId)) {
-          favorites.push(destinationId);
-          await updateDoc(userRef, {
-            favoriteDestinations: favorites,
-            updatedAt: new Date()
-          });
-        }
-      }
-      return true;
+      const idToken = await this.getIdToken();
+      const response = await apiService.post('/trips', tripData, {
+        headers: { Authorization: `Bearer ${idToken}` },
+      });
+      return response.data?.trip || {};
     } catch (error) {
-      console.error('Error saving favorite destination:', error);
+      console.error('❌ Error saving trip:', error);
       throw error;
     }
   }
 
-  // Remove favorite destination
-  async removeFavoriteDestination(userId, destinationId) {
+  /* -------------------------------------------------------------------------- */
+  /* ✈️ Get All User Trips                                                       */
+  /* -------------------------------------------------------------------------- */
+  async getUserTrips() {
     try {
-      const userRef = doc(db, 'users', userId);
-      const userSnap = await getDoc(userRef);
-      
-      if (userSnap.exists()) {
-        const userData = userSnap.data();
-        const favorites = userData.favoriteDestinations || [];
-        const updatedFavorites = favorites.filter(id => id !== destinationId);
-        
-        await updateDoc(userRef, {
-          favoriteDestinations: updatedFavorites,
-          updatedAt: new Date()
-        });
-      }
-      return true;
+      const idToken = await this.getIdToken();
+      const response = await apiService.get('/trips', {
+        headers: { Authorization: `Bearer ${idToken}` },
+      });
+      return response.data?.trips || [];
     } catch (error) {
-      console.error('Error removing favorite destination:', error);
+      console.error('❌ Error getting user trips:', error);
+      throw error;
+    }
+  }
+
+  /* -------------------------------------------------------------------------- */
+  /* 📊 Get User Stats (optional route if implemented)                           */
+  /* -------------------------------------------------------------------------- */
+  async getUserStats() {
+    try {
+      const idToken = await this.getIdToken();
+      const response = await apiService.get('/users/stats', {
+        headers: { Authorization: `Bearer ${idToken}` },
+      });
+      return response.data?.stats || {};
+    } catch (error) {
+      console.error('❌ Error getting user stats:', error);
       throw error;
     }
   }

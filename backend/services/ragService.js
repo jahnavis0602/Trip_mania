@@ -1,119 +1,236 @@
-// src/services/ragService.js
-import OpenAIService from './openaiService.js'; // ESM import for OpenAI
+import dotenv from "dotenv";
+dotenv.config();
+
+import { Pinecone } from "@pinecone-database/pinecone";
+import { pipeline } from "@xenova/transformers";
+import crypto from "crypto";
+
+// Generate stable IDs
+const genId = (prefix = "vec") => `${prefix}-${crypto.randomBytes(8).toString("hex")}`;
 
 class RAGService {
   constructor() {
-    // Mock vector database - in production, replace with Pinecone/Qdrant/Weaviate
-    this.vectorStore = this.initializeMockData();
-    this.embeddingCache = new Map();
+    this.embedder = null;
+    this.index = null;
+
+    // Start async setup
+    this.initialize();
   }
 
-  // Initialize mock data
-  initializeMockData() {
-    return {
-      paris: [
-        {
-          id: 'paris_louvre_1',
-          content: "The Louvre Museum is open Tuesday-Sunday 09:00-18:00, closed Mondays. Pre-booking is highly recommended to avoid long queues. Best visited in the morning (9-11 AM) or late afternoon (4-6 PM). The museum houses the Mona Lisa, Venus de Milo, and thousands of other masterpieces. Allow 3-4 hours minimum for a comprehensive visit. Wheelchair accessible.",
-          source: 'official_louvre_site',
-          relevance: 0.95,
-          metadata: { 
-            category: 'museum', 
-            location: '1st_arrondissement', 
-            rating: 4.8,
-            cost_level: 3,
-            duration_hours: 4
-          },
-          embedding: this.generateMockEmbedding('louvre museum paris art history mona lisa')
-        },
-        {
-          id: 'paris_seine_cruise_1',
-          content: "Seine river cruise companies: Bateaux Parisiens offers evening dinner cruises with excellent views of illuminated monuments. Rating 4.3/5, price €79-120. Departs every 30 minutes from Pont de l'Alma. Book in advance during peak season (May-September). 2-hour cruise includes dinner and wine. Vegetarian options available.",
-          source: 'tripadvisor_reviews',
-          relevance: 0.89,
-          metadata: { 
-            category: 'cruise', 
-            location: 'seine_river', 
-            rating: 4.3,
-            cost_level: 3,
-            duration_hours: 2
-          },
-          embedding: this.generateMockEmbedding('seine cruise paris evening dinner boat tour')
-        },
-        {
-          id: 'paris_marais_dining_1',
-          content: "Local tip: Avoid tourist traps around Champs-Élysées. Best authentic experiences in Le Marais district - try L'As du Fallafel (34 Rue des Rosiers, €8-12) for the famous fallafel, and Breizh Café (109 Rue Vieille du Temple) for creative crêpes. Le Marais offers charming cobblestone streets, historic Jewish quarter, and trendy boutiques. Best explored on foot, allow 3-4 hours.",
-          source: 'local_food_blog',
-          relevance: 0.82,
-          metadata: { 
-            category: 'dining', 
-            location: 'le_marais', 
-            rating: 4.6,
-            cost_level: 2,
-            duration_hours: 3
-          },
-          embedding: this.generateMockEmbedding('marais paris dining local authentic cafe food')
-        },
-        {
-          id: 'paris_eiffel_tower_1',
-          content: "Eiffel Tower: Best photos from Trocadéro Gardens across the river. Avoid crowds by visiting early morning (8 AM) or evening for sunset (7-8 PM in summer). Skip the line tickets available online. Elevator to top costs €25, second floor €16. Stairs to second floor €10 (fitness required). Restaurant 58 Tour Eiffel offers dining with views but book months ahead.",
-          source: 'travel_guide_2024',
-          relevance: 0.93,
-          metadata: { 
-            category: 'attraction', 
-            location: 'champ_de_mars', 
-            rating: 4.7,
-            cost_level: 3,
-            duration_hours: 2
-          },
-          embedding: this.generateMockEmbedding('eiffel tower paris iconic landmark views photos') 
-        }
-      ]
-    };
+  async initialize() {
+    console.log("🚀 Initializing RAG Service...");
+
+    // Load free embedding model
+    console.log("🧠 Loading MiniLM-L6-v2 embeddings (Xenova)...");
+    this.embedder = await pipeline("feature-extraction", "Xenova/all-MiniLM-L6-v2");
+    console.log("✅ Embedding model loaded.");
+
+    // Initialize Pinecone
+    await this.initializePinecone();
   }
 
-  // Mock embedding generator
-  generateMockEmbedding(text) {
-    // Return a simple fixed-length array for demo
-    return Array(10).fill().map((_, i) => (i + 1) * 0.1);
-  }
+  async initializePinecone() {
+    try {
+      console.log("🔗 Connecting to Pinecone...");
 
-  // Retrieve context based on destination query
-  retrieveContext(destination, preferences, limit = 5) {
-    const key = destination.name.toLowerCase();
-    const chunks = this.vectorStore[key] || [];
-    return {
-      destination,
-      chunks: chunks.slice(0, limit)
-    };
-  }
-
-  // Global search across all destinations
-  globalSearch(query, limit = 10) {
-    const results = [];
-    Object.values(this.vectorStore).forEach(chunks => {
-      chunks.forEach(c => {
-        if (c.content.toLowerCase().includes(query.toLowerCase())) {
-          results.push(c);
-        }
+      this.pinecone = new Pinecone({
+        apiKey: process.env.PINECONE_API_KEY,
       });
-    });
-    return results.slice(0, limit);
+
+      this.index = this.pinecone.Index(process.env.PINECONE_INDEX_NAME);
+
+      await this.index.describeIndexStats();
+      console.log("✅ Pinecone ready.");
+    } catch (err) {
+      console.error("❌ Pinecone init failed:", err.message);
+      this.index = null;
+    }
   }
 
-  // Ingest new content into the mock database
-  async ingestContent(content, source, metadata = {}) {
-    const id = `chunk_${Date.now()}`;
-    const embedding = await OpenAIService.generateEmbedding(content);
-    const chunk = { id, content, source, embedding, metadata };
-    
-    const key = metadata.destination?.toLowerCase() || 'general';
-    if (!this.vectorStore[key]) this.vectorStore[key] = [];
-    this.vectorStore[key].push(chunk);
-    
-    return id;
+  // ============================ RETRIEVE ============================
+  async retrieveContext(query) {
+    if (!this.index) return this.getMockContext(query);
+    if (!this.embedder) return this.getMockContext(query);
+
+    try {
+      const output = await this.embedder(query, {
+        pooling: "mean",
+        normalize: true,
+      });
+
+      const vector = Array.from(output.data);
+
+      const result = await this.index.query({
+        vector,
+        topK: 5,
+        includeMetadata: true,
+      });
+      console.log("📥 Pinecone RAG results:", JSON.stringify(result.matches, null, 2));
+
+      return (result.matches || []).map((m) => ({
+        content: m.metadata?.content || "",
+        metadata: m.metadata,
+        score: m.score,
+      }));
+    } catch (err) {
+      console.error("❌ Context retrieval failed:", err.message);
+      return this.getMockContext(query);
+    }
+  }
+
+  // ============================ GENERATE JSON USING GEMINI ============================
+  async generateJSON(userPrompt) {
+    try {
+      // 1) Retrieve RAG context (optional)
+      const contextChunks = await this.retrieveContext(userPrompt);
+      const contextText = contextChunks.map(c => c.content).join("\n\n");
+
+      // 2) Build travel-specific prompt
+      const prompt = `
+  You are a travel assistant.
+
+  Use the following context (if relevant):
+  ${contextText}
+
+  Task:
+  Generate destination insights.
+
+  Return ONLY valid JSON.
+  No markdown, no comments, no extra text.
+
+  STRUCTURE:
+  {
+    "bestTime": "",
+    "costPerDay": 0,
+    "popularity": 0,
+    "similarPlaces": [],
+    "attractions": "",
+    "tips": "",
+    "budgetBreakdown": "",
+    "experiences": ""
+  }
+
+  User query: ${userPrompt}
+      `;
+
+      // 3) Use Gemini (same as your itinerary backend)
+      const ai = global.geminiModel; // MUST be registered in server.js
+      const result = await ai.generateContent(prompt);
+
+      const text = result.response.text().trim();
+
+      // Clean JSON
+      const cleaned = text
+        .replace(/```json/g, "")
+        .replace(/```/g, "")
+        .trim();
+
+      let parsed;
+
+      try {
+        parsed = JSON.parse(cleaned);
+      } catch (err) {
+        console.warn("⚠️ Gemini returned invalid JSON, attempting recovery...");
+        parsed = this.safeParseJSON(cleaned);
+      }
+
+      return {
+        bestTime: parsed.bestTime || "Anytime",
+        costPerDay: parsed.costPerDay || 0,
+        popularity: parsed.popularity || 0,
+        similarPlaces: parsed.similarPlaces || [],
+        attractions: parsed.attractions || "",
+        tips: parsed.tips || "",
+        budgetBreakdown: parsed.budgetBreakdown || "",
+        experiences: parsed.experiences || ""
+      };
+
+    } catch (err) {
+      console.error("❌ generateJSON FAILED:", err);
+
+      return {
+        bestTime: "Anytime",
+        costPerDay: 0,
+        popularity: 0,
+        similarPlaces: [],
+        attractions: "",
+        tips: "",
+        budgetBreakdown: "",
+        experiences: ""
+      };
+    }
+  }
+
+  // ============================ INGEST ============================
+  async ingestTravelContent(documents) {
+    if (!this.index) {
+      console.warn("⚠️ Skipping ingestion — Pinecone missing.");
+      return;
+    }
+
+    try {
+      const chunks = this.chunkDocuments(documents);
+      console.log(`📌 Total chunks: ${chunks.length}`);
+
+      const BATCH_SIZE = 40;
+
+      for (let i = 0; i < chunks.length; i += BATCH_SIZE) {
+        const batch = chunks.slice(i, i + BATCH_SIZE);
+
+        const embeddings = [];
+        for (const c of batch) {
+          const out = await this.embedder(c.pageContent, {
+            pooling: "mean",
+            normalize: true,
+          });
+          embeddings.push(Array.from(out.data));
+        }
+
+        const vectors = embeddings.map((values, idx) => ({
+          id: genId("chunk"),
+          values,
+          metadata: batch[idx].metadata,
+        }));
+
+        await this.index.upsert(vectors);
+
+        console.log(`✅ Batch ${Math.floor(i / BATCH_SIZE) + 1} uploaded`);
+      }
+
+      console.log("🎉 Ingestion success");
+    } catch (err) {
+      console.error("❌ Ingestion failed:", err.message);
+    }
+  }
+
+  // ============================ CHUNKING ============================
+  chunkDocuments(docs) {
+    const out = [];
+    const size = 600;
+    const overlap = 100;
+
+    for (const doc of docs) {
+      const text = doc.content || "";
+
+      for (let i = 0; i < text.length; i += size - overlap) {
+        out.push({
+          pageContent: text.slice(i, i + size),
+          metadata: { ...doc.metadata, content: text },
+        });
+      }
+    }
+
+    return out;
+  }
+
+  getMockContext(query) {
+    return [
+      {
+        content: `Mock context for: ${query}`,
+        metadata: {},
+      },
+    ];
   }
 }
 
-// Default export for ESM
-export default new RAGService();
+export const ragService = new RAGService();

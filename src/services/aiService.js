@@ -1,3 +1,5 @@
+// frontend/src/services/aiService.js
+
 import { apiService } from './apiService';
 
 class AIService {
@@ -11,11 +13,19 @@ class AIService {
         travelStyle: 'balanced',
         groupSize: 1
       });
+
+      // The backend now sends a 200 OK status even if the AI fails,
+      // but includes a 'success: false' flag and a fallback itinerary.
+      if (!response.success) {
+        console.warn('AI failed to generate a custom itinerary. Returning a fallback.');
+        return response.itinerary; // Return the fallback itinerary provided by the backend.
+      }
       
-      return response.itinerary;
+      return response.itinerary; // Return the successful itinerary from the backend.
     } catch (error) {
       console.error('AI Service error:', error);
-      // Return fallback itinerary
+      // This catch block will only be hit for network errors or unhandled
+      // server errors. In this case, we still return a client-side fallback.
       return this.generateFallbackItinerary(destination, days, budget);
     }
   }
@@ -23,6 +33,10 @@ class AIService {
   async getRecommendations(preferences) {
     try {
       const response = await apiService.getRecommendations(preferences);
+      if (!response.success) {
+        console.warn('AI failed to provide recommendations. Returning a fallback.');
+        return response.recommendations;
+      }
       return response.recommendations;
     } catch (error) {
       console.error('AI Service error:', error);
@@ -40,6 +54,7 @@ class AIService {
     }));
   }
 
+  // Client-side fallback itinerary generator
   generateFallbackItinerary(destination, days, budget) {
     return {
       destination,
@@ -71,6 +86,7 @@ class AIService {
     };
   }
 
+  // Client-side fallback recommendations
   getFallbackRecommendations() {
     return [
       {
